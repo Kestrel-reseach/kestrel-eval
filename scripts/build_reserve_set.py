@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Build the owner-approved reserve test set from private reserve credentials.
+
+Hardware-free here; A runs this on his machine. Reuses Suite v2 loaders and
+generators with a NEW seed/salt/personas, writes only to
+``KESTREL_PRIVATE_DIR/reserve_test`` (outside git), and never touches the frozen
+train, validation or locked_test files. Prints hashes and overlap counts only;
+no item text leaves the private directory.
+
+Required private files:
+  reserve_seed.env      RESERVE_SEED=<int>\nRESERVE_SALT=<str>
+  reserve_personas.json JSON list of new retired personas (D17 style)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from evaluation.suite import compute_file_sha256, compute_root_hash, get_private_dir  # noqa: E402
+from scripts import build_suite_v2 as bsv  # noqa: E402
+
+RESERVE_GROUPS = (
+    "math",
+    "science_mcq",
+    "knowledge_mcq",
+    "code",
+    "knowledge_qa",
+    "memory_probe",
+)
+EXPECTED_TOTAL = 1250
+
+
+def parse_reserve_credentials(text: str) -> tuple[int, str]:
+    """Parse RESERVE_SEED and RESERVE_SALT from an env-style text blob."""
+    values: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    if "RESERVE_SEED" not in values or "RESERVE_SALT" not in values:
+        raise ValueError("reserve_seed.env must define RESERVE_SEED and RESERVE_SALT")
+    return int(values["RESERVE_SEED"]), values["RESERVE_SALT"]
+
+
+def finalize(items: list[dict[str, Any]], group: str) -> list[dict[str, Any]]:
+    """Assign reserve-only canonical IDs so they cannot collide with v2 IDs."""
+    out: list[dict[str, Any]] = []
+    for idx, raw in enumerate(items, 1):
+        item = dict(raw)
+        canonical = f"{group}_reserve_{idx:04d}"
+        item["id"] = canonical
+        item["item_id"] = canonical
+        item["split"] = "reserve_test"
+        if "arm" not in item:
+            item["arm"] = item.get("metadata", {}).get("arm", "public")
+        if "template_family" not in item:
+            item["template_family"] = item.get("metadata", {}).get("template_family", "general")
+        out.append(item)
+    return out
+
+
+def prompt_fingerprints(items: list[dict[str, Any]]) -> set[str]:
+    return {hashlib.sha256(str(it.get("prompt", "")).encode("utf-8")).hexdigest() for it in items}
+
+
+def build_reserve(
+    private_dir: Path, reserve_seed: int, reserve_salt: str, personas: list[Any]
+) -> dict[str, list[dict[str, Any]]]:
+    """Select one fresh 1,250-item partition using reserve credentials."""
+    gsm_test, gsm_train = bsv.load_raw_gsm8k()
+    gsm_test.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
+    gsm_train.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
+    gsm_used = set(gsm_test[100:200]) | set(gsm_train[:100])
+    gsm_remaining = [x for x in gsm_test if x not in gsm_used]
+    gsm_remaining.sort(
+        key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"], salt=reserve_salt)
+    )
+    math = gsm_remaining[:100]
+
+    seen_math: set[str] = set()
+    _ = bsv.generate_math_suite(100, seed=bsv.BASE_SEED + 101, seen_prompts=seen_math)
+    _ = bsv.generate_math_suite(100, seed=bsv.BASE_SEED + 102, seen_prompts=seen_math)
+    _ = bsv.generate_math_suite(100, seed=bsv.BASE_SEED + 103, seen_prompts=seen_math)
+    math += bsv.generate_math_suite(100, seed=reserve_seed + 101, seen_prompts=seen_math)
+
+    arc_eval, arc_train = bsv.load_raw_arc_challenge()
+    arc_eval.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
+    arc_train.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
+    sci_used = set(arc_eval[200:400]) | set(arc_train[:200])
+    sci_remaining = [x for x in arc_eval if x not in sci_used]
+    sci_remaining.sort(
+        key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"], salt=reserve_salt)
+    )
+    science = sci_remaining[:200]
+
+    mmlu = bsv.load_raw_mmlu_by_subject()
+    knowledge: list[dict[str, Any]] = []
+    for subject in bsv.MMLU_10_SUBJECTS:
+        items = list(mmlu[subject])
+        items.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
+        used = set(items[30:60]) | set(items[60:90])
+        remaining = [x for x in items if x not in used]
+        remaining.sort(
+            key=lambda x: bsv.deterministic_sort_key(
+                x["metadata"]["original_id"], salt=reserve_salt
+            )
+        )
+        knowledge.extend(remaining[:30])
+
+    mbpp = bsv.load_raw_mbpp()
+    mbpp.sort(key=lambda x: bsv.deterministic_sort_key(str(x["metadata"]["original_id"])))
+    code_used = set(mbpp[50:100]) | set(mbpp[100:150])
+    code_remaining = [x for x in mbpp if x not in code_used]
+    code_remaining.sort(
+        key=lambda x: bsv.deterministic_sort_key(
+            str(x["metadata"]["original_id"]), salt=reserve_salt
+        )
+    )
+    code = code_remaining[:50]
+    seen_code: set[str] = set()
+    _ = bsv.generate_code_suite(50, seed=bsv.BASE_SEED + 301, seen_prompts=seen_code)
+    _ = bsv.generate_code_suite(50, seed=bsv.BASE_SEED + 302, seen_prompts=seen_code)
+    _ = bsv.generate_code_suite(50, seed=bsv.BASE_SEED + 303, seen_prompts=seen_code)
+    code += bsv.generate_code_suite(50, seed=reserve_seed + 301, seen_prompts=seen_code)
+
+    real_kqa = bsv.load_real_wikipedia_qa(
+        exposed_titles=bsv.get_50_exposed_v1_titles(),
+        n_per_split=200,
+        max_family_share=0.30,
+        locked_salt=reserve_salt,
+    )
+    corpus, fictional = bsv.generate_fictional_locked_items(personas)
+    corpus_path = private_dir / "reserve_fictional_passages.jsonl"
+    with corpus_path.open("w", encoding="utf-8") as handle:
+        for doc in corpus:
+            handle.write(json.dumps(doc) + "\n")
+    kqa = real_kqa["locked_test"] + fictional
+
+    seen_mem: set[str] = set()
+    for seed in (bsv.BASE_SEED + 502, bsv.BASE_SEED + 503):
+        bsv.generate_memory_probe_suite(150, stale_fact_count=100, seed=seed, seen_prompts=seen_mem)
+    memory = bsv.generate_memory_probe_suite(
+        150,
+        stale_fact_count=100,
+        seed=reserve_seed + 501,
+        seen_prompts=seen_mem,
+    )
+
+    raw = {
+        "math": math,
+        "science_mcq": science,
+        "knowledge_mcq": knowledge,
+        "code": code,
+        "knowledge_qa": kqa,
+        "memory_probe": memory,
+    }
+    partitions = {group: finalize(raw[group], group) for group in RESERVE_GROUPS}
+    total = sum(len(items) for items in partitions.values())
+    if total != EXPECTED_TOTAL:
+        raise ValueError(f"Reserve partition has {total} items, expected {EXPECTED_TOTAL}")
+    for group, items in partitions.items():
+        print(f"  reserve/{group}.jsonl: {len(items)} items")
+    return partitions
+
+
+def check_no_overlap(
+    partitions: dict[str, list[dict[str, Any]]], private_dir: Path
+) -> dict[str, int]:
+    """Fail if reserve IDs or prompts appear in any frozen partition."""
+    reserve_ids = {str(item["item_id"]) for items in partitions.values() for item in items}
+    reserve_prompts: set[str] = set()
+    for items in partitions.values():
+        reserve_prompts |= prompt_fingerprints(items)
+    overlaps: dict[str, int] = {}
+    sources = {
+        "train": REPO_ROOT / "suite" / "train",
+        "validation": REPO_ROOT / "suite" / "validation",
+        "locked_test": private_dir / "locked_test",
+    }
+    for name, directory in sources.items():
+        if not directory.is_dir():
+            continue
+        ids: set[str] = set()
+        prompts: set[str] = set()
+        for group in RESERVE_GROUPS:
+            path = directory / f"{group}.jsonl"
+            if not path.is_file():
+                continue
+            with path.open("r", encoding="utf-8") as handle:
+                items = [json.loads(line) for line in handle if line.strip()]
+            ids |= {str(it.get("item_id") or it.get("id", "")) for it in items}
+            prompts |= prompt_fingerprints(items)
+        overlaps[name] = len(reserve_ids & ids) + len(reserve_prompts & prompts)
+    if any(count for count in overlaps.values()):
+        raise ValueError(f"Reserve overlaps frozen partitions: {overlaps}")
+    print(f"Overlap vs frozen partitions: {overlaps}")
+    return overlaps
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--private-dir", type=Path, default=None)
+    args = parser.parse_args()
+
+    private_dir = (args.private_dir or get_private_dir()).resolve()
+    env_path = private_dir / "reserve_seed.env"
+    personas_path = private_dir / "reserve_personas.json"
+    if not env_path.is_file() or not personas_path.is_file():
+        raise FileNotFoundError(f"Need reserve_seed.env and reserve_personas.json in {private_dir}")
+    reserve_seed, reserve_salt = parse_reserve_credentials(env_path.read_text(encoding="utf-8"))
+    personas = json.loads(personas_path.read_text(encoding="utf-8"))
+    if not isinstance(personas, list) or not personas:
+        raise ValueError("reserve_personas.json must be a non-empty list")
+
+    print("Building reserve set with fresh credentials (outside git)...")
+    partitions = build_reserve(private_dir, reserve_seed, reserve_salt, personas)
+    bsv.verify_suite_leakage_and_integrity(
+        {
+            "reserve_test": partitions,
+            "ignored_train": {},
+            "ignored_validation": {},
+        }
+    )
+    check_no_overlap(partitions, private_dir)
+
+    out_dir = private_dir / "reserve_test"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    hashes: dict[str, str] = {}
+    for group in RESERVE_GROUPS:
+        path = out_dir / f"{group}.jsonl"
+        with path.open("w", encoding="utf-8") as handle:
+            for item in partitions[group]:
+                handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+        hashes[group] = compute_file_sha256(path)
+        print(f"Wrote {path.name}: SHA-256 {hashes[group]}")
+    root_hash = compute_root_hash(hashes)
+    print(f"RESERVE ROOT HASH: {root_hash}")
+    print(f"Reserve seed: {reserve_seed}; salt: {reserve_salt}")
+    print("Done. Reserve set is never sent to any external API.")
+
+
+if __name__ == "__main__":
+    main()
