@@ -108,19 +108,117 @@ def frozen_fingerprints(private_dir: Path) -> tuple[set[str], set[str], set[str]
     return ids, hashes, texts
 
 
-def is_fresh(item: dict[str, Any], frozen_ids: set[str], frozen_hashes: set[str]) -> bool:
-    """True when an item's id and prompt are absent from every frozen partition."""
-    for key in (
-        item.get("metadata", {}).get("original_id"),
-        item.get("item_id"),
-        item.get("id"),
-    ):
+def is_fresh(
+    item: dict[str, Any],
+    frozen_ids: set[str],
+    frozen_hashes: set[str],
+    *,
+    check_item_id: bool = True,
+) -> bool:
+    """True when an item's ids and prompt are absent from every frozen partition.
+
+    Pre-finalize raw items get reserve-only IDs later, so their temporary
+    ``item_id``/``id`` must not be compared with frozen canonical IDs.
+    """
+    keys = [item.get("metadata", {}).get("original_id")]
+    if check_item_id:
+        keys += [item.get("item_id"), item.get("id")]
+    for key in keys:
         if key and str(key) in frozen_ids:
             return False
     text = str(item.get("prompt") or item.get("question") or "")
     if text and hashlib.sha256(text.encode("utf-8")).hexdigest() in frozen_hashes:
         return False
     return True
+
+
+def load_reserve_wikipedia_qa(
+    *,
+    frozen_ids: set[str],
+    frozen_hashes: set[str],
+    reserve_salt: str,
+    exposed_titles: set[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Select 200 fresh Wikipedia QA items, filtering frozen prompts first.
+
+    Reuses the Suite v2 generator/verifier but does its own reserve-salted
+    selection so temporary ``kqa_lock_*`` IDs cannot collide with the frozen
+    ones and already-frozen prompts are excluded before the 200-item slice.
+    """
+    from evaluation.generators.knowledge_qa_generator import (
+        extract_qa_from_article,
+        verify_qa_span,
+    )
+
+    corpus_path = bsv.REPO_ROOT / "data" / "wikipedia_abstracts_5k.jsonl"
+    pool: list[dict[str, Any]] = []
+    seen_prompts: set[str] = set()
+    with corpus_path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            article = json.loads(line)
+            if str(article.get("title", "")).lower() in exposed_titles:
+                continue
+            for qa in extract_qa_from_article(article):
+                question_norm = str(qa["question"]).strip().lower()
+                if question_norm in seen_prompts:
+                    continue
+                seen_prompts.add(question_norm)
+                prompt = f"Passage:\n{qa['passage']}\n\n" f"Question: {qa['question']}\nAnswer:"
+                fingerprint = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+                if fingerprint in frozen_hashes or str(qa["passage_id"]) in frozen_ids:
+                    continue
+                pool.append(qa)
+    pool.sort(
+        key=lambda x: bsv.deterministic_sort_key(x["passage_id"], x["question"], salt=reserve_salt)
+    )
+    max_per_family = 60  # 200 * 0.30, same cap as Suite v2
+    selected: list[dict[str, Any]] = []
+    family_counts: dict[str, int] = {}
+    for candidate in pool:
+        family = str(candidate["rule_family"])
+        if family_counts.get(family, 0) >= max_per_family:
+            continue
+        selected.append(candidate)
+        family_counts[family] = family_counts.get(family, 0) + 1
+        if len(selected) == 200:
+            break
+    if len(selected) != 200:
+        raise ValueError(
+            f"Only {len(selected)} fresh Wikipedia QA items; choose a new reserve salt"
+        )
+    formatted: list[dict[str, Any]] = []
+    for idx, qa in enumerate(selected, 1):
+        assert verify_qa_span(qa["passage"], qa["answer"], qa["answer_span"])
+        item_id = f"kqa_reserve_{idx:04d}"
+        formatted.append(
+            {
+                "item_id": item_id,
+                "id": item_id,
+                "group": "knowledge_qa",
+                "prompt": (f"Passage:\n{qa['passage']}\n\n" f"Question: {qa['question']}\nAnswer:"),
+                "question": qa["question"],
+                "target": qa["answer"],
+                "answer_check": "normalized_exact_match",
+                "choices": None,
+                "arm": "real_wikipedia",
+                "template_family": qa["rule_family"],
+                "split": "reserve_test",
+                "metadata": {
+                    "source": "Wikipedia English Abstracts 5k (2026-11)",
+                    "passage_id": qa["passage_id"],
+                    "passage_title": qa["passage_title"],
+                    "passage": qa["passage"],
+                    "answer_span": qa["answer_span"],
+                    "rule_family": qa["rule_family"],
+                    "template_family": qa["rule_family"],
+                    "arm": "real_wikipedia",
+                    "license": "CC BY-SA 4.0",
+                },
+            }
+        )
+    return {"locked_test": formatted}
 
 
 def build_reserve(
@@ -133,7 +231,7 @@ def build_reserve(
     generator_seen = {" ".join(text.lower().split()) for text in frozen_texts}
 
     def fresh(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [it for it in items if is_fresh(it, frozen_ids, frozen_hashes)]
+        return [it for it in items if is_fresh(it, frozen_ids, frozen_hashes, check_item_id=False)]
 
     gsm_test, gsm_train = bsv.load_raw_gsm8k()
     gsm_test.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
@@ -242,11 +340,11 @@ def build_reserve(
         bsv.generate_code_suite(50, seed=reserve_seed + 301, seen_prompts=set(generator_seen))
     )
 
-    real_kqa = bsv.load_real_wikipedia_qa(
+    real_kqa = load_reserve_wikipedia_qa(
+        frozen_ids=frozen_ids,
+        frozen_hashes=frozen_hashes,
+        reserve_salt=reserve_salt,
         exposed_titles=bsv.get_50_exposed_v1_titles(),
-        n_per_split=200,
-        max_family_share=0.30,
-        locked_salt=reserve_salt,
     )
     corpus, fictional = bsv.generate_fictional_locked_items(personas)
     corpus_path = private_dir / "reserve_fictional_passages.jsonl"
