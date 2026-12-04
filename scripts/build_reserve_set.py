@@ -128,6 +128,9 @@ def build_reserve(
 ) -> dict[str, list[dict[str, Any]]]:
     """Select one fresh 1,250-item partition using reserve credentials."""
     frozen_ids, frozen_hashes, frozen_texts = frozen_fingerprints(private_dir)
+    # Generators deduplicate on " ".join(prompt.lower().split()); pass frozen
+    # texts in that same normalised form.
+    generator_seen = {" ".join(text.lower().split()) for text in frozen_texts}
 
     def fresh(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [it for it in items if is_fresh(it, frozen_ids, frozen_hashes)]
@@ -155,7 +158,7 @@ def build_reserve(
         bsv.generate_math_suite(
             100,
             seed=reserve_seed + 101,
-            seen_prompts=set(frozen_texts),
+            seen_prompts=set(generator_seen),
         )
     )
 
@@ -175,7 +178,7 @@ def build_reserve(
     science = fresh(sci_remaining[:200])
 
     mmlu = bsv.load_raw_mmlu_by_subject()
-    knowledge: list[dict[str, Any]] = []
+    pools: dict[str, list[dict[str, Any]]] = {}
     for subject in bsv.MMLU_10_SUBJECTS:
         items = list(mmlu[subject])
         items.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
@@ -191,7 +194,30 @@ def build_reserve(
                 x["metadata"]["original_id"], salt=reserve_salt
             )
         )
-        knowledge.extend(fresh(remaining[:30]))
+        pools[subject] = fresh(remaining)
+
+    # Strict 30/subject is impossible after excluding three frozen partitions
+    # from the smaller MMLU subjects. Take up to 30 per subject, then
+    # redistribute the remainder deterministically over subjects with spare
+    # capacity so all 300 items are fresh and all 10 subjects remain present.
+    knowledge: list[dict[str, Any]] = []
+    per_subject = {s: min(30, len(pools[s])) for s in bsv.MMLU_10_SUBJECTS}
+    for subject in bsv.MMLU_10_SUBJECTS:
+        knowledge.extend(pools[subject][: per_subject[subject]])
+    left = 300 - len(knowledge)
+    while left > 0:
+        progressed = False
+        for subject in bsv.MMLU_10_SUBJECTS:
+            if left == 0:
+                break
+            if per_subject[subject] < len(pools[subject]):
+                knowledge.append(pools[subject][per_subject[subject]])
+                per_subject[subject] += 1
+                left -= 1
+                progressed = True
+        if not progressed:
+            break
+    print(f"  reserve knowledge_mcq subject counts: {per_subject}")
 
     mbpp = bsv.load_raw_mbpp()
     mbpp.sort(key=lambda x: bsv.deterministic_sort_key(str(x["metadata"]["original_id"])))
@@ -213,7 +239,7 @@ def build_reserve(
     _ = bsv.generate_code_suite(50, seed=bsv.BASE_SEED + 302, seen_prompts=seen_code)
     _ = bsv.generate_code_suite(50, seed=bsv.BASE_SEED + 303, seen_prompts=seen_code)
     code += fresh(
-        bsv.generate_code_suite(50, seed=reserve_seed + 301, seen_prompts=set(frozen_texts))
+        bsv.generate_code_suite(50, seed=reserve_seed + 301, seen_prompts=set(generator_seen))
     )
 
     real_kqa = bsv.load_real_wikipedia_qa(
@@ -237,7 +263,7 @@ def build_reserve(
             150,
             stale_fact_count=100,
             seed=reserve_seed + 501,
-            seen_prompts=set(frozen_texts),
+            seen_prompts=set(generator_seen),
         )
     )
 
