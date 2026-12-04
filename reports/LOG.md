@@ -290,9 +290,10 @@ This log records dated progress, measurements, commits, and open issues for each
   - Earlier claims in `reports/step1_public_sources.md`, `reports/CONTAMINATION.md`, and loader docstrings describing public datasets referred to specification schemas and loaders, not the actual contents of the Suite v1 partition files.
   - Action taken: Decision D14 approved by Owners A and B to rebuild Suite v2.0 with genuine public benchmark arms (GSM8K, ARC-Challenge, MMLU, MBPP) and synthetic arms reported separately.
 
+---
 
-
-
-
-
-
+### 2026-12-04 — Prototype 2 negative result published
+- **Decision**: publish_negative_result; stop the v2 product line.
+- **Bets**: base swap (Qwen3.5-2B failed VRAM at 1,844 MB; 0.8B −8.13 pp), on-policy distillation (−0.76 pp), GGUF runtime (validation +3.74 pp / 70.30 J per correct, but clean reserve only +1.75 pp and 86.00 J per correct = 57.28% of baseline).
+- **Gate**: pre-recorded G-Q clauses both FAIL on the one-time reserve check; G-R PASS both arms.
+- **Report**: `reports/v2_negative_result.md`.
