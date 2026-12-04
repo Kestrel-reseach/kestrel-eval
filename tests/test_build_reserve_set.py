@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from scripts import build_suite_v2 as bsv
 from scripts.build_reserve_set import (
+    RESERVE_GROUPS,
+    build_reserve,
     check_no_overlap,
     finalize,
+    frozen_fingerprints,
     parse_reserve_credentials,
     prompt_fingerprints,
 )
@@ -53,3 +58,98 @@ def test_check_no_overlap_detects_frozen_prompt_reuse(tmp_path: Path) -> None:
     reserve["math"][0]["prompt"] = "frozen prompt"
     with pytest.raises(ValueError, match="overlaps"):
         check_no_overlap(reserve, private)
+
+
+def _items(prefix: str, count: int, start: int = 0) -> list[dict[str, Any]]:
+    return [
+        {
+            "prompt": f"{prefix} {i}",
+            "metadata": {"original_id": f"{prefix}-{i}"},
+        }
+        for i in range(start, start + count)
+    ]
+
+
+def _synthetic(n: int, *, seed: int, seen_prompts: set[str]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    i = 0
+    while len(out) < n:
+        prompt = f"synthetic {seed} {i}"
+        i += 1
+        if prompt in seen_prompts:
+            continue
+        out.append({"prompt": prompt, "metadata": {"original_id": prompt}})
+        seen_prompts.add(prompt)
+    return out
+
+
+def test_build_reserve_exercises_real_selection_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private = tmp_path / "private"
+    locked = private / "locked_test"
+    locked.mkdir(parents=True)
+    # Frozen conflicts: one public prompt and one synthetic prompt.
+    conflicts = [
+        {"item_id": "math_lock_0001", "prompt": "gsm 250"},
+        {"item_id": "math_lock_0002", "prompt": "synthetic 20261205 3"},
+    ]
+    (locked / "math.jsonl").write_text(
+        "".join(json.dumps(it) + "\n" for it in conflicts), encoding="utf-8"
+    )
+
+    monkeypatch.setattr(
+        bsv, "load_raw_gsm8k", lambda: (_items("gsm", 400), _items("gsmtrain", 200))
+    )
+    monkeypatch.setattr(
+        bsv, "load_raw_arc_challenge", lambda: (_items("arc", 500), _items("arctrain", 300))
+    )
+    monkeypatch.setattr(
+        bsv,
+        "load_raw_mmlu_by_subject",
+        lambda: {s: _items(f"mmlu-{s}", 120) for s in bsv.MMLU_10_SUBJECTS},
+    )
+    monkeypatch.setattr(bsv, "load_raw_mbpp", lambda: _items("mbpp", 200))
+    monkeypatch.setattr(
+        bsv,
+        "load_real_wikipedia_qa",
+        lambda **kwargs: {
+            "locked_test": _items("wikipedia", 200),
+            "validation": [],
+            "train": [],
+        },
+    )
+    monkeypatch.setattr(bsv, "get_50_exposed_v1_titles", lambda: set())
+    monkeypatch.setattr(
+        bsv,
+        "generate_math_suite",
+        lambda n, seed, seen_prompts: _synthetic(n, seed=seed, seen_prompts=seen_prompts),
+    )
+    monkeypatch.setattr(
+        bsv,
+        "generate_code_suite",
+        lambda n, seed, seen_prompts: _synthetic(n, seed=seed, seen_prompts=seen_prompts),
+    )
+    monkeypatch.setattr(
+        bsv,
+        "generate_memory_probe_suite",
+        lambda n, stale_fact_count, seed, seen_prompts: _synthetic(
+            n, seed=seed, seen_prompts=seen_prompts
+        ),
+    )
+    monkeypatch.setattr(
+        bsv,
+        "generate_fictional_locked_items",
+        lambda personas: ([{"id": "doc"}], _items("fictional", 100)),
+    )
+
+    partitions = build_reserve(private, 20261205, "reserve_salt", [{"name": "x"}])
+    assert set(partitions) == set(RESERVE_GROUPS)
+    assert sum(len(items) for items in partitions.values()) == 1250
+    frozen_ids, frozen_hashes, _ = frozen_fingerprints(private)
+    assert (
+        not prompt_fingerprints([it for group in partitions.values() for it in group])
+        & frozen_hashes
+    )
+    assert check_no_overlap(partitions, private)["locked_test"] == 0
+    assert frozen_ids
