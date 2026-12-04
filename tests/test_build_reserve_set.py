@@ -76,10 +76,11 @@ def _synthetic(n: int, *, seed: int, seen_prompts: set[str]) -> list[dict[str, A
     while len(out) < n:
         prompt = f"synthetic {seed} {i}"
         i += 1
-        if prompt in seen_prompts:
+        normalised = " ".join(prompt.lower().split())
+        if normalised in seen_prompts:
             continue
         out.append({"prompt": prompt, "metadata": {"original_id": prompt}})
-        seen_prompts.add(prompt)
+        seen_prompts.add(normalised)
     return out
 
 
@@ -107,7 +108,9 @@ def test_build_reserve_exercises_real_selection_path(
     monkeypatch.setattr(
         bsv,
         "load_raw_mmlu_by_subject",
-        lambda: {s: _items(f"mmlu-{s}", 120) for s in bsv.MMLU_10_SUBJECTS},
+        lambda: {
+            s: _items(f"mmlu-{s}", 25 if i < 3 else 120) for i, s in enumerate(bsv.MMLU_10_SUBJECTS)
+        },
     )
     monkeypatch.setattr(bsv, "load_raw_mbpp", lambda: _items("mbpp", 200))
     monkeypatch.setattr(
@@ -152,4 +155,8 @@ def test_build_reserve_exercises_real_selection_path(
         & frozen_hashes
     )
     assert check_no_overlap(partitions, private)["locked_test"] == 0
+    assert len(partitions["knowledge_mcq"]) == 300
+    assert {it["prompt"].split(" ")[0] for it in partitions["knowledge_mcq"]} >= {
+        f"mmlu-{s}" for s in bsv.MMLU_10_SUBJECTS
+    }
     assert frozen_ids
