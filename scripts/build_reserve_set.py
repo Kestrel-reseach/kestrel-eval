@@ -74,65 +74,147 @@ def prompt_fingerprints(items: list[dict[str, Any]]) -> set[str]:
     return {hashlib.sha256(str(it.get("prompt", "")).encode("utf-8")).hexdigest() for it in items}
 
 
+def frozen_fingerprints(private_dir: Path) -> tuple[set[str], set[str], set[str]]:
+    """Return (ids, prompt hashes, prompt texts) from every frozen partition."""
+    ids: set[str] = set()
+    hashes: set[str] = set()
+    texts: set[str] = set()
+    sources = {
+        "train": REPO_ROOT / "suite" / "train",
+        "validation": REPO_ROOT / "suite" / "validation",
+        "locked_test": private_dir / "locked_test",
+    }
+    for directory in sources.values():
+        if not directory.is_dir():
+            continue
+        for group in RESERVE_GROUPS:
+            path = directory / f"{group}.jsonl"
+            if not path.is_file():
+                continue
+            with path.open("r", encoding="utf-8") as handle:
+                items = [json.loads(line) for line in handle if line.strip()]
+            for item in items:
+                for key in (
+                    item.get("item_id"),
+                    item.get("id"),
+                    item.get("metadata", {}).get("original_id"),
+                ):
+                    if key:
+                        ids.add(str(key))
+                text = str(item.get("prompt") or item.get("question") or "")
+                if text:
+                    texts.add(text)
+                    hashes.add(hashlib.sha256(text.encode("utf-8")).hexdigest())
+    return ids, hashes, texts
+
+
+def is_fresh(item: dict[str, Any], frozen_ids: set[str], frozen_hashes: set[str]) -> bool:
+    """True when an item's id and prompt are absent from every frozen partition."""
+    for key in (
+        item.get("metadata", {}).get("original_id"),
+        item.get("item_id"),
+        item.get("id"),
+    ):
+        if key and str(key) in frozen_ids:
+            return False
+    text = str(item.get("prompt") or item.get("question") or "")
+    if text and hashlib.sha256(text.encode("utf-8")).hexdigest() in frozen_hashes:
+        return False
+    return True
+
+
 def build_reserve(
     private_dir: Path, reserve_seed: int, reserve_salt: str, personas: list[Any]
 ) -> dict[str, list[dict[str, Any]]]:
     """Select one fresh 1,250-item partition using reserve credentials."""
+    frozen_ids, frozen_hashes, frozen_texts = frozen_fingerprints(private_dir)
+
+    def fresh(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [it for it in items if is_fresh(it, frozen_ids, frozen_hashes)]
+
     gsm_test, gsm_train = bsv.load_raw_gsm8k()
     gsm_test.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
     gsm_train.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
-    gsm_used = set(gsm_test[100:200]) | set(gsm_train[:100])
-    gsm_remaining = [x for x in gsm_test if x not in gsm_used]
+    gsm_used = {str(x["metadata"]["original_id"]) for x in gsm_test[100:200] + gsm_train[:100]}
+    gsm_remaining = [
+        x
+        for x in gsm_test
+        if str(x["metadata"]["original_id"]) not in gsm_used
+        and is_fresh(x, frozen_ids, frozen_hashes)
+    ]
     gsm_remaining.sort(
         key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"], salt=reserve_salt)
     )
-    math = gsm_remaining[:100]
+    math = fresh(gsm_remaining[:100])
 
     seen_math: set[str] = set()
     _ = bsv.generate_math_suite(100, seed=bsv.BASE_SEED + 101, seen_prompts=seen_math)
     _ = bsv.generate_math_suite(100, seed=bsv.BASE_SEED + 102, seen_prompts=seen_math)
     _ = bsv.generate_math_suite(100, seed=bsv.BASE_SEED + 103, seen_prompts=seen_math)
-    math += bsv.generate_math_suite(100, seed=reserve_seed + 101, seen_prompts=seen_math)
+    math += fresh(
+        bsv.generate_math_suite(
+            100,
+            seed=reserve_seed + 101,
+            seen_prompts=set(frozen_texts),
+        )
+    )
 
     arc_eval, arc_train = bsv.load_raw_arc_challenge()
     arc_eval.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
     arc_train.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
-    sci_used = set(arc_eval[200:400]) | set(arc_train[:200])
-    sci_remaining = [x for x in arc_eval if x not in sci_used]
+    sci_used = {str(x["metadata"]["original_id"]) for x in arc_eval[200:400] + arc_train[:200]}
+    sci_remaining = [
+        x
+        for x in arc_eval
+        if str(x["metadata"]["original_id"]) not in sci_used
+        and is_fresh(x, frozen_ids, frozen_hashes)
+    ]
     sci_remaining.sort(
         key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"], salt=reserve_salt)
     )
-    science = sci_remaining[:200]
+    science = fresh(sci_remaining[:200])
 
     mmlu = bsv.load_raw_mmlu_by_subject()
     knowledge: list[dict[str, Any]] = []
     for subject in bsv.MMLU_10_SUBJECTS:
         items = list(mmlu[subject])
         items.sort(key=lambda x: bsv.deterministic_sort_key(x["metadata"]["original_id"]))
-        used = set(items[30:60]) | set(items[60:90])
-        remaining = [x for x in items if x not in used]
+        used = {str(x["metadata"]["original_id"]) for x in items[30:60] + items[60:90]}
+        remaining = [
+            x
+            for x in items
+            if str(x["metadata"]["original_id"]) not in used
+            and is_fresh(x, frozen_ids, frozen_hashes)
+        ]
         remaining.sort(
             key=lambda x: bsv.deterministic_sort_key(
                 x["metadata"]["original_id"], salt=reserve_salt
             )
         )
-        knowledge.extend(remaining[:30])
+        knowledge.extend(fresh(remaining[:30]))
 
     mbpp = bsv.load_raw_mbpp()
     mbpp.sort(key=lambda x: bsv.deterministic_sort_key(str(x["metadata"]["original_id"])))
-    code_used = set(mbpp[50:100]) | set(mbpp[100:150])
-    code_remaining = [x for x in mbpp if x not in code_used]
+    code_used = {str(x["metadata"]["original_id"]) for x in mbpp[50:100] + mbpp[100:150]}
+    code_remaining = [
+        x
+        for x in mbpp
+        if str(x["metadata"]["original_id"]) not in code_used
+        and is_fresh(x, frozen_ids, frozen_hashes)
+    ]
     code_remaining.sort(
         key=lambda x: bsv.deterministic_sort_key(
             str(x["metadata"]["original_id"]), salt=reserve_salt
         )
     )
-    code = code_remaining[:50]
+    code = fresh(code_remaining[:50])
     seen_code: set[str] = set()
     _ = bsv.generate_code_suite(50, seed=bsv.BASE_SEED + 301, seen_prompts=seen_code)
     _ = bsv.generate_code_suite(50, seed=bsv.BASE_SEED + 302, seen_prompts=seen_code)
     _ = bsv.generate_code_suite(50, seed=bsv.BASE_SEED + 303, seen_prompts=seen_code)
-    code += bsv.generate_code_suite(50, seed=reserve_seed + 301, seen_prompts=seen_code)
+    code += fresh(
+        bsv.generate_code_suite(50, seed=reserve_seed + 301, seen_prompts=set(frozen_texts))
+    )
 
     real_kqa = bsv.load_real_wikipedia_qa(
         exposed_titles=bsv.get_50_exposed_v1_titles(),
@@ -145,16 +227,18 @@ def build_reserve(
     with corpus_path.open("w", encoding="utf-8") as handle:
         for doc in corpus:
             handle.write(json.dumps(doc) + "\n")
-    kqa = real_kqa["locked_test"] + fictional
+    kqa = fresh(real_kqa["locked_test"]) + fresh(fictional)
 
     seen_mem: set[str] = set()
     for seed in (bsv.BASE_SEED + 502, bsv.BASE_SEED + 503):
         bsv.generate_memory_probe_suite(150, stale_fact_count=100, seed=seed, seen_prompts=seen_mem)
-    memory = bsv.generate_memory_probe_suite(
-        150,
-        stale_fact_count=100,
-        seed=reserve_seed + 501,
-        seen_prompts=seen_mem,
+    memory = fresh(
+        bsv.generate_memory_probe_suite(
+            150,
+            stale_fact_count=100,
+            seed=reserve_seed + 501,
+            seen_prompts=set(frozen_texts),
+        )
     )
 
     raw = {
@@ -165,6 +249,20 @@ def build_reserve(
         "knowledge_qa": kqa,
         "memory_probe": memory,
     }
+    for group, items in raw.items():
+        expected = {
+            "math": 200,
+            "science_mcq": 200,
+            "knowledge_mcq": 300,
+            "code": 100,
+            "knowledge_qa": 300,
+            "memory_probe": 150,
+        }[group]
+        if len(items) != expected:
+            raise ValueError(
+                f"Reserve {group} has {len(items)} fresh items, expected {expected}. "
+                "Choose a new reserve salt/seed to avoid frozen overlaps."
+            )
     partitions = {group: finalize(raw[group], group) for group in RESERVE_GROUPS}
     total = sum(len(items) for items in partitions.values())
     if total != EXPECTED_TOTAL:
