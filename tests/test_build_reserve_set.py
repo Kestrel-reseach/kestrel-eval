@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from scripts import build_reserve_set as reserve_builder
 from scripts import build_suite_v2 as bsv
 from scripts.build_reserve_set import (
     RESERVE_GROUPS,
@@ -15,6 +16,7 @@ from scripts.build_reserve_set import (
     check_no_overlap,
     finalize,
     frozen_fingerprints,
+    is_fresh,
     parse_reserve_credentials,
     prompt_fingerprints,
 )
@@ -114,13 +116,9 @@ def test_build_reserve_exercises_real_selection_path(
     )
     monkeypatch.setattr(bsv, "load_raw_mbpp", lambda: _items("mbpp", 200))
     monkeypatch.setattr(
-        bsv,
-        "load_real_wikipedia_qa",
-        lambda **kwargs: {
-            "locked_test": _items("wikipedia", 200),
-            "validation": [],
-            "train": [],
-        },
+        reserve_builder,
+        "load_reserve_wikipedia_qa",
+        lambda **kwargs: {"locked_test": _items("wikipedia", 200)},
     )
     monkeypatch.setattr(bsv, "get_50_exposed_v1_titles", lambda: set())
     monkeypatch.setattr(
@@ -160,3 +158,10 @@ def test_build_reserve_exercises_real_selection_path(
         f"mmlu-{s}" for s in bsv.MMLU_10_SUBJECTS
     }
     assert frozen_ids
+
+
+def test_is_fresh_ignores_temporary_ids_before_finalize() -> None:
+    item = {"item_id": "kqa_lock_0001", "prompt": "fresh prompt"}
+    frozen = {"kqa_lock_0001"}
+    assert is_fresh(item, frozen, set(), check_item_id=False)
+    assert not is_fresh(item, frozen, set())
