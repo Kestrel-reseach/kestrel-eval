@@ -297,3 +297,10 @@ This log records dated progress, measurements, commits, and open issues for each
 - **Bets**: base swap (Qwen3.5-2B failed VRAM at 1,844 MB; 0.8B −8.13 pp), on-policy distillation (−0.76 pp), GGUF runtime (validation +3.74 pp / 70.30 J per correct, but clean reserve only +1.75 pp and 86.00 J per correct = 57.28% of baseline).
 - **Gate**: pre-recorded G-Q clauses both FAIL on the one-time reserve check; G-R PASS both arms.
 - **Report**: `reports/v2_negative_result.md`.
+
+---
+
+### 2026-12-08 — Delta-OPD research line negative result published
+- **Verdict**: KILL / FAIL on paired validation (n=780/arm, MDE <=3 pp).
+- **Numbers**: delta_opd vs B0 -1.15 pp (CI [-2.82, 0.51]) at 1.283x B0 J/correct; plain_opd vs delta_opd +1.54 pp for plain (CI [-0.13, 3.21]).
+- **Report**: `reports/delta_opd_negative_result.md`.
