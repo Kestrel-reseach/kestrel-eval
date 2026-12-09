@@ -84,6 +84,9 @@ def frozen_fingerprints(private_dir: Path) -> tuple[set[str], set[str], set[str]
         "validation": REPO_ROOT / "suite" / "validation",
         "locked_test": private_dir / "locked_test",
     }
+    for existing in sorted(private_dir.glob("reserve*")):
+        if existing.is_dir():
+            sources[existing.name] = existing
     for directory in sources.values():
         if not directory.is_dir():
             continue
@@ -397,7 +400,7 @@ def build_reserve(
 
 
 def check_no_overlap(
-    partitions: dict[str, list[dict[str, Any]]], private_dir: Path
+    partitions: dict[str, list[dict[str, Any]]], private_dir: Path, *, out_dir: Path | None = None
 ) -> dict[str, int]:
     """Fail if reserve IDs or prompts appear in any frozen partition."""
     reserve_ids = {str(item["item_id"]) for items in partitions.values() for item in items}
@@ -410,6 +413,9 @@ def check_no_overlap(
         "validation": REPO_ROOT / "suite" / "validation",
         "locked_test": private_dir / "locked_test",
     }
+    for existing in sorted(private_dir.glob("reserve*")):
+        if existing.is_dir() and existing != out_dir:
+            sources[existing.name] = existing
     for name, directory in sources.items():
         if not directory.is_dir():
             continue
@@ -433,6 +439,7 @@ def check_no_overlap(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--private-dir", type=Path, default=None)
+    parser.add_argument("--out-name", default="reserve_test")
     args = parser.parse_args()
 
     private_dir = (args.private_dir or get_private_dir()).resolve()
@@ -454,10 +461,11 @@ def main() -> None:
             "ignored_validation": {},
         }
     )
-    check_no_overlap(partitions, private_dir)
-
-    out_dir = private_dir / "reserve_test"
+    out_dir = private_dir / args.out_name
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    check_no_overlap(partitions, private_dir, out_dir=out_dir)
+
     hashes: dict[str, str] = {}
     for group in RESERVE_GROUPS:
         path = out_dir / f"{group}.jsonl"
