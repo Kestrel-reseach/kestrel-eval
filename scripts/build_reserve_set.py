@@ -53,15 +53,22 @@ def parse_reserve_credentials(text: str) -> tuple[int, str]:
     return int(values["RESERVE_SEED"]), values["RESERVE_SALT"]
 
 
-def finalize(items: list[dict[str, Any]], group: str) -> list[dict[str, Any]]:
-    """Assign reserve-only canonical IDs so they cannot collide with v2 IDs."""
+def finalize(
+    items: list[dict[str, Any]],
+    group: str,
+    *,
+    split: str = "reserve_test",
+    id_prefix: str | None = None,
+) -> list[dict[str, Any]]:
+    """Assign partition-specific canonical IDs so they cannot collide with v2 or reserve IDs."""
+    prefix = id_prefix or ("reserve" if split == "reserve_test" else split)
     out: list[dict[str, Any]] = []
     for idx, raw in enumerate(items, 1):
         item = dict(raw)
-        canonical = f"{group}_reserve_{idx:04d}"
+        canonical = f"{group}_{prefix}_{idx:04d}"
         item["id"] = canonical
         item["item_id"] = canonical
-        item["split"] = "reserve_test"
+        item["split"] = split
         if "arm" not in item:
             item["arm"] = item.get("metadata", {}).get("arm", "public")
         if "template_family" not in item:
@@ -74,7 +81,12 @@ def prompt_fingerprints(items: list[dict[str, Any]]) -> set[str]:
     return {hashlib.sha256(str(it.get("prompt", "")).encode("utf-8")).hexdigest() for it in items}
 
 
-def frozen_fingerprints(private_dir: Path) -> tuple[set[str], set[str], set[str]]:
+def frozen_fingerprints(
+    private_dir: Path,
+    *,
+    include_reserves: bool = False,
+    exclude_dir: Path | None = None,
+) -> tuple[set[str], set[str], set[str]]:
     """Return (ids, prompt hashes, prompt texts) from every frozen partition."""
     ids: set[str] = set()
     hashes: set[str] = set()
@@ -84,6 +96,10 @@ def frozen_fingerprints(private_dir: Path) -> tuple[set[str], set[str], set[str]
         "validation": REPO_ROOT / "suite" / "validation",
         "locked_test": private_dir / "locked_test",
     }
+    if include_reserves:
+        for existing in sorted(private_dir.glob("reserve*")):
+            if existing.is_dir() and existing != exclude_dir:
+                sources[existing.name] = existing
     for existing in sorted(private_dir.glob("reserve*")):
         if existing.is_dir():
             sources[existing.name] = existing
@@ -225,10 +241,18 @@ def load_reserve_wikipedia_qa(
 
 
 def build_reserve(
-    private_dir: Path, reserve_seed: int, reserve_salt: str, personas: list[Any]
+    private_dir: Path,
+    reserve_seed: int,
+    reserve_salt: str,
+    personas: list[Any],
+    *,
+    out_name: str = "reserve_test",
+    out_dir: Path | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Select one fresh 1,250-item partition using reserve credentials."""
-    frozen_ids, frozen_hashes, frozen_texts = frozen_fingerprints(private_dir)
+    frozen_ids, frozen_hashes, frozen_texts = frozen_fingerprints(
+        private_dir, include_reserves=True, exclude_dir=out_dir
+    )
     # Generators deduplicate on " ".join(prompt.lower().split()); pass frozen
     # texts in that same normalised form.
     generator_seen = {" ".join(text.lower().split()) for text in frozen_texts}
@@ -350,7 +374,12 @@ def build_reserve(
         exposed_titles=bsv.get_50_exposed_v1_titles(),
     )
     corpus, fictional = bsv.generate_fictional_locked_items(personas)
-    corpus_path = private_dir / "reserve_fictional_passages.jsonl"
+    corpus_name = (
+        "reserve_fictional_passages.jsonl"
+        if out_name == "reserve_test"
+        else f"{out_name}_fictional_passages.jsonl"
+    )
+    corpus_path = private_dir / corpus_name
     with corpus_path.open("w", encoding="utf-8") as handle:
         for doc in corpus:
             handle.write(json.dumps(doc) + "\n")
@@ -390,7 +419,11 @@ def build_reserve(
                 f"Reserve {group} has {len(items)} fresh items, expected {expected}. "
                 "Choose a new reserve salt/seed to avoid frozen overlaps."
             )
-    partitions = {group: finalize(raw[group], group) for group in RESERVE_GROUPS}
+    id_prefix = "reserve" if out_name == "reserve_test" else out_name
+    partitions = {
+        group: finalize(raw[group], group, split=out_name, id_prefix=id_prefix)
+        for group in RESERVE_GROUPS
+    }
     total = sum(len(items) for items in partitions.values())
     if total != EXPECTED_TOTAL:
         raise ValueError(f"Reserve partition has {total} items, expected {EXPECTED_TOTAL}")
@@ -452,8 +485,16 @@ def main() -> None:
     if not isinstance(personas, list) or not personas:
         raise ValueError("reserve_personas.json must be a non-empty list")
 
+    out_dir = private_dir / args.out_name
     print("Building reserve set with fresh credentials (outside git)...")
-    partitions = build_reserve(private_dir, reserve_seed, reserve_salt, personas)
+    partitions = build_reserve(
+        private_dir,
+        reserve_seed,
+        reserve_salt,
+        personas,
+        out_name=args.out_name,
+        out_dir=out_dir,
+    )
     bsv.verify_suite_leakage_and_integrity(
         {
             "reserve_test": partitions,
@@ -461,7 +502,6 @@ def main() -> None:
             "ignored_validation": {},
         }
     )
-    out_dir = private_dir / args.out_name
     out_dir.mkdir(parents=True, exist_ok=True)
 
     check_no_overlap(partitions, private_dir, out_dir=out_dir)
