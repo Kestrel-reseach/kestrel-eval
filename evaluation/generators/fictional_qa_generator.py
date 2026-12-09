@@ -379,6 +379,8 @@ def generate_fictional_corpus_and_qa_items() -> tuple[list[dict[str, Any]], list
 
 def generate_fictional_locked_items(
     private_personas: list[Any],
+    *,
+    expected_count: int | None = 100,
 ) -> tuple[list[dict[str, Any]], list[SuiteItem]]:
     """Generate the private locked fictional abstract corpus (25 articles) and 100 verified locked QA items."""
     corpus: list[dict[str, Any]] = []
@@ -514,7 +516,10 @@ def generate_fictional_locked_items(
         )
         item_counter += 1
 
-    assert len(locked_items) == 100, f"Expected 100 locked fictional items, got {len(locked_items)}"
+    if expected_count is not None:
+        assert (
+            len(locked_items) == expected_count
+        ), f"Expected {expected_count} locked fictional items, got {len(locked_items)}"
     return corpus, locked_items
 
 
