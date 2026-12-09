@@ -33,7 +33,9 @@ from scripts.build_reserve_set import (  # noqa: E402
 
 TARGET = 1200
 REAL_ITEMS = 400
-FAMILY_CAP = 120
+# After train/validation/locked_test/reserve_test (800 real items) and exposed v1 titles,
+# wikipedia_abstracts_5k.jsonl retains 421 unused prompt-fresh QAs (180 born_date).
+FAMILY_CAP = 180
 
 
 def load_real(
@@ -83,33 +85,71 @@ def load_real(
     return selected
 
 
+def _qa_fields(qa: dict[str, Any]) -> tuple[str, str, str, str, str, Any, str, str, str]:
+    """Normalize raw extract_qa_from_article dicts and SuiteItem dicts for finalize."""
+    meta = qa.get("metadata", {})
+    passage = str(qa["passage"] if "passage" in qa else meta["passage"])
+    question = str(qa.get("question") or qa["prompt"])
+    answer = str(qa["answer"] if "answer" in qa else qa["target"])
+    passage_id = str(qa["passage_id"] if "passage_id" in qa else meta["passage_id"])
+    passage_title = str(qa["passage_title"] if "passage_title" in qa else meta["passage_title"])
+    answer_span = qa["answer_span"] if "answer_span" in qa else meta["answer_span"]
+    rule_family = str(
+        qa.get("rule_family") or meta.get("rule_family") or qa.get("template_family", "")
+    )
+    source = str(qa.get("source") or meta.get("source", "public"))
+    license_name = str(qa.get("license") or meta.get("license", "CC BY-SA 4.0"))
+    return (
+        passage,
+        question,
+        answer,
+        passage_id,
+        passage_title,
+        answer_span,
+        rule_family,
+        source,
+        license_name,
+    )
+
+
 def finalize(raw: list[dict[str, Any]], *, arm: str, start: int = 1) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for idx, qa in enumerate(raw, start):
+        (
+            passage,
+            question,
+            answer,
+            passage_id,
+            passage_title,
+            answer_span,
+            rule_family,
+            source,
+            license_name,
+        ) = _qa_fields(qa)
         item_id = f"kqa_mem_{arm}_{idx:04d}"
         out.append(
             {
                 "item_id": item_id,
                 "id": item_id,
                 "group": "knowledge_qa",
-                "prompt": (f"Passage:\n{qa['passage']}\n\n" f"Question: {qa['question']}\nAnswer:"),
-                "question": qa["question"],
-                "target": qa["answer"],
+                "prompt": f"Passage:\n{passage}\n\nQuestion: {question}\nAnswer:",
+                "question": question,
+                "target": answer,
                 "answer_check": "normalized_exact_match",
                 "choices": None,
                 "arm": arm,
-                "template_family": qa["rule_family"],
+                "template_family": rule_family,
                 "split": "memory_eval",
                 "metadata": {
-                    "source": qa.get("source", "public"),
-                    "passage_id": qa["passage_id"],
-                    "passage_title": qa["passage_title"],
-                    "passage": qa["passage"],
-                    "answer_span": qa["answer_span"],
-                    "rule_family": qa["rule_family"],
-                    "template_family": qa["rule_family"],
+                    "source": source,
+                    "passage_id": passage_id,
+                    "passage_title": passage_title,
+                    "passage": passage,
+                    "answer_span": answer_span,
+                    "rule_family": rule_family,
+                    "template_family": rule_family,
                     "arm": arm,
-                    "license": qa.get("license", "CC BY-SA 4.0"),
+                    "license": license_name,
                 },
             }
         )
@@ -146,7 +186,7 @@ def main() -> None:
                     for key in (
                         item.get("item_id"),
                         item.get("id"),
-                        item.get("metadata", {}).get("passage_id"),
+                        item.get("metadata", {}).get("original_id"),
                     ):
                         if key:
                             frozen_ids.add(str(key))
@@ -154,9 +194,13 @@ def main() -> None:
                     if text:
                         frozen_hashes.add(hashlib.sha256(text.encode("utf-8")).hexdigest())
 
-    real = load_real(private_dir, salt, frozen_ids, frozen_hashes)
-    _, fictional = bsv.generate_fictional_locked_items(personas)
-    fictional = [it for it in fictional if is_fresh(it, frozen_ids, frozen_hashes)]
+    real = load_real(private_dir, salt, frozen_ids, frozen_hashes, target=REAL_ITEMS)
+    corpus, fictional = bsv.generate_fictional_locked_items(
+        personas, expected_count=len(personas) * 4
+    )
+    fictional = [
+        it for it in fictional if is_fresh(it, frozen_ids, frozen_hashes, check_item_id=False)
+    ]
     if len(fictional) < TARGET - REAL_ITEMS:
         raise ValueError(f"Only {len(fictional)} fresh fictional items")
     items = finalize(real, arm="real_wikipedia", start=1) + finalize(
@@ -170,7 +214,6 @@ def main() -> None:
     out_dir = private_dir / "memory_eval_set"
     out_dir.mkdir(parents=True, exist_ok=True)
     corpus_path = out_dir / "fictional_passages.jsonl"
-    corpus, _ = bsv.generate_fictional_locked_items(personas)
     corpus_path.write_text("".join(json.dumps(doc) + "\n" for doc in corpus), encoding="utf-8")
     path = out_dir / "knowledge_qa.jsonl"
     path.write_text(
