@@ -165,3 +165,82 @@ def test_is_fresh_ignores_temporary_ids_before_finalize() -> None:
     frozen = {"kqa_lock_0001"}
     assert is_fresh(item, frozen, set(), check_item_id=False)
     assert not is_fresh(item, frozen, set())
+
+
+def test_build_reserve_with_custom_out_name_excludes_consumed_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private = tmp_path / "private"
+    consumed = private / "reserve_test"
+    consumed.mkdir(parents=True)
+    # Mark gsm-0..199 as already consumed in reserve_test (same prompts that
+    # gsm_remaining would otherwise re-select).
+    (consumed / "math.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {
+                    "item_id": f"math_reserve_{idx:04d}",
+                    "prompt": f"gsm {i}",
+                    "metadata": {"original_id": f"gsm-{i}"},
+                }
+            )
+            + "\n"
+            for idx, i in enumerate(range(200), 1)
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        bsv, "load_raw_gsm8k", lambda: (_items("gsm", 500), _items("gsmtrain", 200))
+    )
+    monkeypatch.setattr(
+        bsv, "load_raw_arc_challenge", lambda: (_items("arc", 500), _items("arctrain", 300))
+    )
+    monkeypatch.setattr(
+        bsv,
+        "load_raw_mmlu_by_subject",
+        lambda: {
+            s: _items(f"mmlu-{s}", 25 if i < 3 else 120) for i, s in enumerate(bsv.MMLU_10_SUBJECTS)
+        },
+    )
+    monkeypatch.setattr(bsv, "load_raw_mbpp", lambda: _items("mbpp", 200))
+    monkeypatch.setattr(
+        reserve_builder,
+        "load_reserve_wikipedia_qa",
+        lambda **kwargs: {"locked_test": _items("wikipedia", 200)},
+    )
+    monkeypatch.setattr(bsv, "get_50_exposed_v1_titles", lambda: set())
+    monkeypatch.setattr(
+        bsv,
+        "generate_math_suite",
+        lambda n, seed, seen_prompts: _synthetic(n, seed=seed, seen_prompts=seen_prompts),
+    )
+    monkeypatch.setattr(
+        bsv,
+        "generate_code_suite",
+        lambda n, seed, seen_prompts: _synthetic(n, seed=seed, seen_prompts=seen_prompts),
+    )
+    monkeypatch.setattr(
+        bsv,
+        "generate_memory_probe_suite",
+        lambda n, stale_fact_count, seed, seen_prompts: _synthetic(
+            n, seed=seed, seen_prompts=seen_prompts
+        ),
+    )
+    monkeypatch.setattr(
+        bsv,
+        "generate_fictional_locked_items",
+        lambda personas: ([{"id": "doc"}], _items("fictional", 100)),
+    )
+
+    out_dir = private / "falcon_test"
+    partitions = build_reserve(
+        private, 20261210, "falcon_salt", [{"name": "x"}], out_name="falcon_test", out_dir=out_dir
+    )
+    assert partitions["math"][0]["item_id"] == "math_falcon_test_0001"
+    assert partitions["math"][0]["split"] == "falcon_test"
+    assert check_no_overlap(partitions, private, out_dir=out_dir) == {
+        "train": 0,
+        "validation": 0,
+        "reserve_test": 0,
+    }
