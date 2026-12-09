@@ -304,3 +304,10 @@ This log records dated progress, measurements, commits, and open issues for each
 - **Verdict**: KILL / FAIL on paired validation (n=780/arm, MDE <=3 pp).
 - **Numbers**: delta_opd vs B0 -1.15 pp (CI [-2.82, 0.51]) at 1.283x B0 J/correct; plain_opd vs delta_opd +1.54 pp for plain (CI [-0.13, 3.21]).
 - **Report**: `reports/delta_opd_negative_result.md`.
+
+---
+
+### 2026-12-09 — Consolidated final negative result published
+- **Decision**: stop Kestrel research; no configuration passed frozen G-Q on clean data.
+- Covers v1 locked test, v2 three bets, both research passes and the Falcon-H1 kill.
+- **Report**: `reports/final_negative_consolidated.md`.
