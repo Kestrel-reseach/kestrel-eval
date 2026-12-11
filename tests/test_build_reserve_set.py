@@ -244,3 +244,16 @@ def test_build_reserve_with_custom_out_name_excludes_consumed_reserve(
         "validation": 0,
         "reserve_test": 0,
     }
+
+
+def test_check_no_overlap_excludes_prior_named_test_partitions(tmp_path: Path) -> None:
+    private = tmp_path / "private"
+    consumed = private / "falcon_test"
+    consumed.mkdir(parents=True)
+    (consumed / "knowledge_qa.jsonl").write_text(
+        json.dumps({"item_id": "kqa_falcon_test_0001", "prompt": "already used"}) + "\n",
+        encoding="utf-8",
+    )
+    partitions = {"knowledge_qa": [{"item_id": "kqa_selector_test_0001", "prompt": "already used"}]}
+    with pytest.raises(ValueError, match="falcon_test"):
+        check_no_overlap(partitions, private, out_dir=private / "selector_test")

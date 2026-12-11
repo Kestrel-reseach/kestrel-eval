@@ -97,10 +97,10 @@ def frozen_fingerprints(
         "locked_test": private_dir / "locked_test",
     }
     if include_reserves:
-        for existing in sorted(private_dir.glob("reserve*")):
+        for existing in sorted(private_dir.glob("*_test")):
             if existing.is_dir() and existing != exclude_dir:
                 sources[existing.name] = existing
-    for existing in sorted(private_dir.glob("reserve*")):
+    for existing in sorted(private_dir.glob("*_test")):
         if existing.is_dir():
             sources[existing.name] = existing
     for directory in sources.values():
@@ -446,7 +446,7 @@ def check_no_overlap(
         "validation": REPO_ROOT / "suite" / "validation",
         "locked_test": private_dir / "locked_test",
     }
-    for existing in sorted(private_dir.glob("reserve*")):
+    for existing in sorted(private_dir.glob("*_test")):
         if existing.is_dir() and existing != out_dir:
             sources[existing.name] = existing
     for name, directory in sources.items():
