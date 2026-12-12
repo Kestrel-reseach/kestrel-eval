@@ -63,7 +63,7 @@ def test_local_runner_retrieval_diagnostic(tmp_path: Path):
     }
     res_with = runner_with.run_item(item)
     if retriever:
-        assert res_with["retrieval_hits"] == 3
+        assert res_with["retrieval_hits"] == 1  # deployed top-k (see DEPLOYED_RETRIEVAL_TOP_K)
         assert res_with["bytes_read_from_ssd"] > 0
     assert res_with["correct"] is True
 

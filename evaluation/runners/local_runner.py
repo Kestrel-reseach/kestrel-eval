@@ -4,7 +4,7 @@ Protocol: Step 2 Part 4b (Small-Model Candidate Evaluation).
 Complies with ModelRunner protocol for RunMatrix.
 
 Features:
-    - Fixed top-k (k=3) BM25 retrieval for knowledge_qa items
+    - Fixed top-k (k=1) BM25 retrieval for knowledge_qa items (see DEPLOYED_RETRIEVAL_TOP_K)
     - Diagnostic toggle: with retrieval vs without retrieval
     - Relative GPU energy measurement via EnergyHarness (NVML)
     - Peak VRAM tracking via torch.cuda.max_memory_allocated()
@@ -20,6 +20,7 @@ from typing import Any, Callable
 from energy.harness import EnergyHarness
 from evaluation.candidates import ModelCandidate, get_candidate
 from evaluation.loaders.common import check_item_correctness
+from evaluation.prompts import DEPLOYED_RETRIEVAL_TOP_K
 from evaluation.retrieval import BM25Retriever
 
 try:
@@ -61,7 +62,9 @@ class LocalRunner:
 
         # Handle Knowledge-QA retrieval
         if group == "knowledge_qa" and self.use_retrieval and self.retriever is not None:
-            prompt, hits = self.retriever.augment_knowledge_qa_prompt(item, top_k=3)
+            prompt, hits = self.retriever.augment_knowledge_qa_prompt(
+                item, top_k=DEPLOYED_RETRIEVAL_TOP_K
+            )
             retrieval_hits = len(hits)
             bytes_read = sum(len(h["text"].encode("utf-8")) for h in hits)
         else:

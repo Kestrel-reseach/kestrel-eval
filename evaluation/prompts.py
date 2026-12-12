@@ -15,6 +15,11 @@ import hashlib
 import re
 from typing import Any
 
+# Deployed retrieval width. Validation + first-use confirmation measured
+# BM25 top-1 at +18.62/+12.07 pp over top-3 at 0.34-0.47x J/correct
+# (selector screen #98, confirmation #100); distractors beyond rank 1 hurt.
+DEPLOYED_RETRIEVAL_TOP_K = 1
+
 
 def get_system_prompt_for_group(group: str) -> str:
     """Return canonical system instruction for a task group."""
@@ -83,7 +88,7 @@ def format_user_prompt(
     if group == "knowledge_qa":
         question = extract_question_text(item)
         if use_retrieval and retriever is not None:
-            prompt, _ = retriever.augment_knowledge_qa_prompt(item, top_k=3)
+            prompt, _ = retriever.augment_knowledge_qa_prompt(item, top_k=DEPLOYED_RETRIEVAL_TOP_K)
             return prompt
         # No retrieval: pure standalone question
         return f"Question: {question}\nAnswer:"
