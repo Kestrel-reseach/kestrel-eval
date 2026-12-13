@@ -37,6 +37,8 @@ RESERVE_GROUPS = (
     "memory_probe",
 )
 EXPECTED_TOTAL = 1250
+CHECKABLE_GROUPS = ("math", "science_mcq", "knowledge_mcq", "code")
+EXPECTED_CHECKABLE_TOTAL = 800
 
 
 def parse_reserve_credentials(text: str) -> tuple[int, str]:
@@ -248,8 +250,15 @@ def build_reserve(
     *,
     out_name: str = "reserve_test",
     out_dir: Path | None = None,
+    checkable_only: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Select one fresh 1,250-item partition using reserve credentials."""
+    """Select one fresh partition using reserve credentials.
+
+    With ``checkable_only`` the partition holds only the four checkable
+    groups (800 items) and skips the Wikipedia knowledge_qa pool, whose
+    unused remainder is below the full build's requirement.
+    """
+    groups = CHECKABLE_GROUPS if checkable_only else RESERVE_GROUPS
     frozen_ids, frozen_hashes, frozen_texts = frozen_fingerprints(
         private_dir, include_reserves=True, exclude_dir=out_dir
     )
@@ -367,44 +376,44 @@ def build_reserve(
         bsv.generate_code_suite(50, seed=reserve_seed + 301, seen_prompts=set(generator_seen))
     )
 
-    real_kqa = load_reserve_wikipedia_qa(
-        frozen_ids=frozen_ids,
-        frozen_hashes=frozen_hashes,
-        reserve_salt=reserve_salt,
-        exposed_titles=bsv.get_50_exposed_v1_titles(),
-    )
-    corpus, fictional = bsv.generate_fictional_locked_items(personas)
-    corpus_name = (
-        "reserve_fictional_passages.jsonl"
-        if out_name == "reserve_test"
-        else f"{out_name}_fictional_passages.jsonl"
-    )
-    corpus_path = private_dir / corpus_name
-    with corpus_path.open("w", encoding="utf-8") as handle:
-        for doc in corpus:
-            handle.write(json.dumps(doc) + "\n")
-    kqa = fresh(real_kqa["locked_test"]) + fresh(fictional)
-
-    seen_mem: set[str] = set()
-    for seed in (bsv.BASE_SEED + 502, bsv.BASE_SEED + 503):
-        bsv.generate_memory_probe_suite(150, stale_fact_count=100, seed=seed, seen_prompts=seen_mem)
-    memory = fresh(
-        bsv.generate_memory_probe_suite(
-            150,
-            stale_fact_count=100,
-            seed=reserve_seed + 501,
-            seen_prompts=set(generator_seen),
-        )
-    )
-
     raw = {
         "math": math,
         "science_mcq": science,
         "knowledge_mcq": knowledge,
         "code": code,
-        "knowledge_qa": kqa,
-        "memory_probe": memory,
     }
+    if not checkable_only:
+        real_kqa = load_reserve_wikipedia_qa(
+            frozen_ids=frozen_ids,
+            frozen_hashes=frozen_hashes,
+            reserve_salt=reserve_salt,
+            exposed_titles=bsv.get_50_exposed_v1_titles(),
+        )
+        corpus, fictional = bsv.generate_fictional_locked_items(personas)
+        corpus_name = (
+            "reserve_fictional_passages.jsonl"
+            if out_name == "reserve_test"
+            else f"{out_name}_fictional_passages.jsonl"
+        )
+        corpus_path = private_dir / corpus_name
+        with corpus_path.open("w", encoding="utf-8") as handle:
+            for doc in corpus:
+                handle.write(json.dumps(doc) + "\n")
+        raw["knowledge_qa"] = fresh(real_kqa["locked_test"]) + fresh(fictional)
+
+        seen_mem: set[str] = set()
+        for seed in (bsv.BASE_SEED + 502, bsv.BASE_SEED + 503):
+            bsv.generate_memory_probe_suite(
+                150, stale_fact_count=100, seed=seed, seen_prompts=seen_mem
+            )
+        raw["memory_probe"] = fresh(
+            bsv.generate_memory_probe_suite(
+                150,
+                stale_fact_count=100,
+                seed=reserve_seed + 501,
+                seen_prompts=set(generator_seen),
+            )
+        )
     for group, items in raw.items():
         expected = {
             "math": 200,
@@ -421,12 +430,12 @@ def build_reserve(
             )
     id_prefix = "reserve" if out_name == "reserve_test" else out_name
     partitions = {
-        group: finalize(raw[group], group, split=out_name, id_prefix=id_prefix)
-        for group in RESERVE_GROUPS
+        group: finalize(raw[group], group, split=out_name, id_prefix=id_prefix) for group in groups
     }
     total = sum(len(items) for items in partitions.values())
-    if total != EXPECTED_TOTAL:
-        raise ValueError(f"Reserve partition has {total} items, expected {EXPECTED_TOTAL}")
+    expected_total = EXPECTED_CHECKABLE_TOTAL if checkable_only else EXPECTED_TOTAL
+    if total != expected_total:
+        raise ValueError(f"Reserve partition has {total} items, expected {expected_total}")
     for group, items in partitions.items():
         print(f"  reserve/{group}.jsonl: {len(items)} items")
     return partitions
@@ -473,6 +482,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--private-dir", type=Path, default=None)
     parser.add_argument("--out-name", default="reserve_test")
+    parser.add_argument("--checkable-only", action="store_true")
     args = parser.parse_args()
 
     private_dir = (args.private_dir or get_private_dir()).resolve()
@@ -494,6 +504,7 @@ def main() -> None:
         personas,
         out_name=args.out_name,
         out_dir=out_dir,
+        checkable_only=args.checkable_only,
     )
     bsv.verify_suite_leakage_and_integrity(
         {
@@ -507,7 +518,7 @@ def main() -> None:
     check_no_overlap(partitions, private_dir, out_dir=out_dir)
 
     hashes: dict[str, str] = {}
-    for group in RESERVE_GROUPS:
+    for group in partitions:
         path = out_dir / f"{group}.jsonl"
         with path.open("w", encoding="utf-8") as handle:
             for item in partitions[group]:

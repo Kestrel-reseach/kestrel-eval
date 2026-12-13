@@ -246,6 +246,56 @@ def test_build_reserve_with_custom_out_name_excludes_consumed_reserve(
     }
 
 
+def test_build_reserve_checkable_only_skips_wikipedia_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private = tmp_path / "private"
+    private.mkdir(parents=True)
+
+    def _no_wikipedia(**kwargs: object) -> None:
+        raise AssertionError("checkable-only build must not load Wikipedia QA")
+
+    monkeypatch.setattr(
+        bsv, "load_raw_gsm8k", lambda: (_items("gsm", 400), _items("gsmtrain", 200))
+    )
+    monkeypatch.setattr(
+        bsv, "load_raw_arc_challenge", lambda: (_items("arc", 500), _items("arctrain", 300))
+    )
+    monkeypatch.setattr(
+        bsv,
+        "load_raw_mmlu_by_subject",
+        lambda: {
+            s: _items(f"mmlu-{s}", 25 if i < 3 else 120) for i, s in enumerate(bsv.MMLU_10_SUBJECTS)
+        },
+    )
+    monkeypatch.setattr(bsv, "load_raw_mbpp", lambda: _items("mbpp", 200))
+    monkeypatch.setattr(reserve_builder, "load_reserve_wikipedia_qa", _no_wikipedia)
+    monkeypatch.setattr(bsv, "get_50_exposed_v1_titles", lambda: set())
+    monkeypatch.setattr(
+        bsv,
+        "generate_math_suite",
+        lambda n, seed, seen_prompts: _synthetic(n, seed=seed, seen_prompts=seen_prompts),
+    )
+    monkeypatch.setattr(
+        bsv,
+        "generate_code_suite",
+        lambda n, seed, seen_prompts: _synthetic(n, seed=seed, seen_prompts=seen_prompts),
+    )
+
+    out_dir = private / "synth_test"
+    partitions = build_reserve(
+        private,
+        20261213,
+        "synth_salt",
+        [{"name": "x"}],
+        out_name="synth_test",
+        out_dir=out_dir,
+        checkable_only=True,
+    )
+    assert set(partitions) == {"math", "science_mcq", "knowledge_mcq", "code"}
+    assert sum(len(items) for items in partitions.values()) == 800
+
+
 def test_check_no_overlap_excludes_prior_named_test_partitions(tmp_path: Path) -> None:
     private = tmp_path / "private"
     consumed = private / "falcon_test"
