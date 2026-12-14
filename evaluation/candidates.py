@@ -139,7 +139,32 @@ CANDIDATE_SHORTLIST: dict[str, ModelCandidate] = {
         revision_hash="b823e51",
         notes="CPU-tier reference; exceeds the 1.5 GB GPU assistant VRAM budget.",
     ),
+    "qwen2.5-1.5b-synth-sft-q4": ModelCandidate(
+        candidate_id="qwen2.5-1.5b-synth-sft-q4",
+        model_name="Qwen2.5-1.5B-Instruct + SynthSelf SFT (local)",
+        hf_repo_id="Qwen/Qwen2.5-1.5B-Instruct (local LoRA merge, private artifact)",
+        approx_params_b=1.54,
+        quantization="GGUF Q4_K_M (5.0792 BPW)",
+        tier="gpu",
+        estimated_4bit_vram_gb=1.36,
+        context_length=2048,
+        license="Apache-2.0",
+        revision_hash="6cebff9501e90cf27babb7f893d15a0fc2b11b044501738dd3b1826bc9ab9eb0",
+        notes=(
+            "Adopted deployed base 2026-12-14 (owner decision). Base weights remain "
+            "Apache-2.0; synthetic SFT data came from an open-weight aligner and "
+            "is not redistributed. Paired A/B/A: "
+            "validation +6.03pp CI [3.21, 8.85] at 0.986x J/correct (issue #104); "
+            "fresh checkable-only confirmation +2.82pp CI [-0.13, 5.90] at "
+            "1.024x (issue #107, INCONCLUSIVE but positive). Standalone VRAM "
+            "1,392 MB measured. Evidence is research-grade; no G-Q claim."
+        ),
+    ),
 }
+
+
+# Adopted deployed base candidate (owner decision 2026-12-14).
+DEPLOYED_BASE_CANDIDATE_ID = "qwen2.5-1.5b-synth-sft-q4"
 
 
 def verify_vram_budget(candidate: ModelCandidate, max_budget_gb: float = 1.5) -> bool:
