@@ -114,4 +114,17 @@
 - **D20 (Owners A and B, 2026-11-20)**:
   > "F: free tier (Google AI Studio, $0 cap, paced across days; paid tier pending confirmation)."
 
+---
+
+## Owner Decisions D21–D27 (Kestrel × Orbit dossier, resolved 2026-12-14)
+
+Context: Member A dossier "Project Kestrel × Orbit" (commits 4a5faec / 162884a) proposed Track K freeze + Track O Orbit-Core. Owner resolutions below supersede the dossier where they differ.
+
+- **D21 (Track O accountable owner)**: B builds/trains Orbit core code; A owns evaluation/gates. B is the named Track O pilot lead.
+- **D22 (P3 gates)**: G-O1–G-O4 accepted as pilot gates (param-matched loss, FLOP-matched sharing cost, held-out-depth reasoning, tok/s systems). Any 125M/350M spend needs a separate owner go after pilot results; the 125M kill rule stands.
+- **D23 (Flag S1 — Frontier F identity)**: Formalized truth: Step 10 ran `gemini-flash-lite-latest` on the free tier, not the `gemini-2.5-pro` named in D6. Historical F tables are therefore labelled free-tier reference as-run; no future F runs are planned. D6 naming is corrected by this entry, retroactively.
+- **D24 (Flag S1 — Checkable 800 scope)**: Frozen scope is math + science_mcq + knowledge_mcq + code (800). knowledge_qa and memory_probe are outside G-Q scope. Earlier notes including knowledge_qa in the 800 are superseded.
+- **D25 (Product baseline Kestrel-Lite v1.1)**: GGUF Q4_K_M runtime, BM25 top-1 retrieval, S1 (SynthSelf SFT) weights as deployed base (see D27). CPU+GPU combined energy measurement remains an open verification item; all published energy stays GPU-NVML relative with the mandatory label.
+- **D26 (P3 execution & budget)**: Approved: $0 free-T4 30M pilot only. 125M/350M compute credits (~575–864 device-hours estimated) are NOT approved; separate go required.
+- **D27 (Parked items)**: Falcon-H1 stays parked. SynthSelf S1 is NOT parked: owner adopted it as deployed base on 2026-12-14 (validation +6.03pp PROMISING; fresh confirmation +2.82pp INCONCLUSIVE-positive), superseding the dossier proposal to drop it.
 
